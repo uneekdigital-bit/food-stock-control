@@ -17,6 +17,13 @@ module.exports = async function qa(req,res) {
     if (!profile) return res.status(403).end();
     const {action,subscription,batch} = req.body || {};
     if (action === 'key') return res.json({key:process.env.VAPID_PUBLIC_KEY});
+    if (action === 'duty') {
+      if (!['qa','qa_manager'].includes(profile.role)) return res.status(403).end();
+      const {data,error} = await admin.from('qa_push_devices').select('owner_id')
+        .eq('owner_id',user.id).eq('endpoint',subscription?.endpoint || '').maybeSingle();
+      if(error) throw error;
+      return res.json({online:!!data});
+    }
     if (action === 'off') {
       const result = await admin.from('qa_push_devices').delete().eq('owner_id',user.id).eq('endpoint',subscription?.endpoint || '');
       if(result.error) throw result.error;
