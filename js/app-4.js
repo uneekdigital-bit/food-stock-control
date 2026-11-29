@@ -28,7 +28,67 @@ async function printBatchLabel(batchId,code,name,batchNo,expiry){
 async function showHistory(setView=true){if(setView)currentView='history';let q=sb.from('stock_transactions').select('*,products(name,scan_code),batches(batch_no,expiry_date)').order('created_at',{ascending:false}).limit(100);const {data,error}=await q;if(error)return alert(error.message);$('content').innerHTML='<div class="card"><h2>'+ (profile.role==='manager'?'Stock History':'My Stock History') +'</h2>'+((data||[]).map(t=>`<p><b>${esc(t.action)}</b> ${t.quantity} — ${esc(t.products?.name||'')} (${esc(t.products?.scan_code||'')})<br><span class="muted">Batch ${esc(t.batches?.batch_no||'')} · ${new Date(t.created_at).toLocaleString()} · ${esc(t.note||'')}</span></p>`).join('')||'No history yet.')+'</div>'}
 async function showReceive(setView=true){if(setView)currentView='receive';if(profile.role!=='manager')return;const products=await getProducts();$('content').innerHTML=`<div class="card"><h2>Stock In</h2><label>Product</label><select id="rProduct">${products.map(p=>`<option value="${esc(p.scan_code)}">${esc(p.scan_code)} — ${esc(p.name)}</option>`).join('')}</select><div class="grid"><div><label>Batch / Lot</label><input id="rBatch"></div><div><label>Expiry date</label><input id="rExpiry" type="date"></div><div><label>Quantity</label><input id="rQty" type="number" min="1" value="1"></div><div><label>Supplier</label><input id="rSupplier"></div></div><button id="receiveSave" class="primary" style="margin-top:10px">RECEIVE STOCK</button></div>`;$('receiveSave').onclick=receiveStock}
 async function receiveStock(){const {error}=await sb.rpc('receive_stock',{p_scan_code:$('rProduct').value,p_batch_no:$('rBatch').value.trim(),p_expiry_date:$('rExpiry').value,p_quantity:parseInt($('rQty').value||'1'),p_supplier:$('rSupplier').value.trim()||null,p_note:'Stock received via manager screen'});if(error)return alert(error.message);alert('Stock received.');showReceive()}
-async function requestConcession(batchId,name,batchNo,maxQty){if(profile?.role!=='manager')return alert('Manager access required.');const n=parseInt(prompt(`Quantity to place on QA concession for ${name} / batch ${batchNo}:`,'1')||'0');if(!n)return;if(n<1||n>Number(maxQty))return alert('Quantity must be between 1 and '+maxQty+'.');const reason=(prompt('Reason for QA review (e.g. damaged pack, temperature issue, out of date, label damage):','')||'').trim();if(!reason)return alert('A reason is required.');const {data,error}=await sb.rpc('create_concession_request',{p_batch_id:batchId,p_quantity:n,p_reason:reason});if(error)return alert(error.message);alert(`Concession CON-${String(data).padStart(6,'0')} created.\n\nNO STOCK HAS BEEN WRITTEN OFF.\nQA must decide USE or THROW AWAY.`);await showConcessions()}
+function openConcessionForm(title, description, fields, submitLabel, save, onSaved){
+ const dialog=document.createElement('dialog');
+ dialog.style.cssText='width:min(30rem,92vw);max-height:90vh;overflow:auto;box-sizing:border-box;border:0;border-radius:12px;padding:20px';
+ const form=document.createElement('form');
+ const heading=document.createElement('h2');
+ heading.id='concessionFormTitle';
+ heading.textContent=title;
+ dialog.setAttribute('aria-labelledby',heading.id);
+ const summary=document.createElement('p');
+ summary.textContent=description;
+ form.append(heading,summary);
+ for(const field of fields){
+  const label=document.createElement('label');
+  label.style.cssText='display:block;margin:12px 0';
+  label.textContent=field.label;
+  const input=document.createElement(field.multiline?'textarea':'input');
+  input.name=field.name;
+  input.required=true;
+  if(field.multiline){input.rows=4;}
+  else{input.type='number';input.min='1';input.max=String(field.max);input.step='1';input.value='1';}
+  input.style.cssText='display:block;width:100%;box-sizing:border-box;margin-top:4px';
+  label.append(input);form.append(label);
+ }
+ const feedback=document.createElement('p');
+ feedback.setAttribute('role','alert');
+ const cancel=document.createElement('button'),submit=document.createElement('button');
+ cancel.type='button';cancel.textContent='Cancel';cancel.onclick=()=>dialog.close();
+ submit.type='submit';submit.textContent=submitLabel;
+ form.append(feedback,cancel,submit);dialog.append(form);document.body.append(dialog);
+ dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ dialog.addEventListener('cancel',event=>{if(submit.disabled)event.preventDefault();});
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  if(submit.disabled)return;
+  const values=Object.fromEntries(new FormData(form));
+  for(const field of fields){
+   if(!String(values[field.name]).trim()){feedback.textContent='Enter '+field.label.toLowerCase()+'.';form.elements[field.name].focus();return;}
+  }
+  submit.disabled=cancel.disabled=true;
+  let result;
+  try{
+   result=await save(values);
+   if(result.error)throw result.error;
+  }catch(error){
+   feedback.textContent=error.message||'Could not save the form.';
+   submit.disabled=cancel.disabled=false;return;
+  }
+  dialog.close();
+  await onSaved(result.data);
+ };
+ dialog.showModal();
+}
+function requestConcession(batchId,name,batchNo,maxQty){
+ if(profile?.role!=='manager')return alert('Manager access required.');
+ openConcessionForm('Concession request',name+' · Batch '+batchNo+' · Available '+maxQty,[
+  {name:'quantity',label:'Quantity for QA review',max:maxQty},
+  {name:'reason',label:'Reason for concession',multiline:true}
+ ],'Send to QA',values=>sb.rpc('create_concession_request',{
+  p_batch_id:batchId,p_quantity:Number(values.quantity),p_reason:values.reason.trim()
+ }),async id=>{alert(concessionNo(id)+' sent to QA.');await showConcessions();});
+}
 function concessionNo(id){return 'CON-'+String(id).padStart(6,'0')}
 async function showConcessions(setView=true){if(setView)currentView='concessions';if(!['manager','qa_manager','qa'].includes(profile?.role))return alert('Manager, QA Manager or QA access required.');const {data,error}=await sb.from('concessions').select('*,products(name,scan_code,unit,container_type,quantity_per_container,container_measure),batches(batch_no,received_date,expiry_date,quantity,supplier),requester:profiles!concessions_requested_by_fkey(display_name),qauser:profiles!concessions_qa_by_fkey(display_name)').order('requested_at',{ascending:false});if(error){const r=await sb.from('concessions').select('*,products(name,scan_code,unit,container_type,quantity_per_container,container_measure),batches(batch_no,received_date,expiry_date,quantity,supplier)').order('requested_at',{ascending:false});if(r.error)return alert(r.error.message);return renderConcessions(r.data||[])}renderConcessions(data||[])}
 function renderConcessions(rows){$('content').innerHTML=`<div class="card"><h2>QA Concessions</h2><p class="muted">A Manager can place stock on hold for QA review. Only a QA login can authorise <b>USE UNDER CONCESSION</b> or <b>THROW AWAY</b>.</p></div>`+(rows.length?rows.map(concessionCard).join(''):'<div class="card">No concession requests.</div>')}
