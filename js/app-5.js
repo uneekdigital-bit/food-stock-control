@@ -1,13 +1,12 @@
-async function qaDecision(id,decision){
-  if(profile?.role!=='qa')return alert('QA access required.');
-  const label=decision==='USE'?'ALLOW USE UNDER CONCESSION':'AUTHORISE THROW AWAY';
-  const comment=(prompt(`QA decision: ${label}\n\nEnter QA comment / conditions:`, decision==='USE'?'Approved for use under concession':'Approved for disposal')||'').trim();
-  if(!comment)return alert('QA comment is required.');
-  if(!confirm(`${label} for ${concessionNo(id)}?\n\nThis decision will be recorded against your QA login.`))return;
-  const {error}=await sb.rpc('qa_decide_concession',{p_concession_id:id,p_decision:decision,p_comment:comment});
-  if(error)return alert(error.message);
-  alert(decision==='USE'?'QA concession approved for USE. Stock has NOT been deducted.':'QA approved THROW AWAY. The concession quantity has now been deducted from stock.');
-  await showConcessions();
+function qaDecision(id,decision){
+ if(profile?.role!=='qa')return alert('QA access required.');
+ const use=decision==='USE';
+ const label=use?'Authorise use under concession':'Authorise disposal';
+ openConcessionForm('QA decision · '+concessionNo(id),use?'Record the conditions for use.':'Authorising disposal deducts the concession quantity from stock.',[
+  {name:'comment',label:'QA comment and conditions',multiline:true}
+ ],label,values=>sb.rpc('qa_decide_concession',{
+  p_concession_id:id,p_decision:decision,p_comment:values.comment.trim()
+ }),async()=>{await showConcessions();});
 }
 async function printConcession(id){
   const {data:c,error}=await sb.from('concessions').select('*,products(name,scan_code,unit,container_type,quantity_per_container,container_measure),batches(batch_no,received_date,expiry_date,quantity,supplier)').eq('id',id).single();
