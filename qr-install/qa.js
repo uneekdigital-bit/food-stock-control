@@ -12,18 +12,23 @@ function qaControl(b) {
 function qaLabel(id,expiry) {
   const c=qaCalls.get(Number(id));
   if(!c || c.expiry_date!==expiry) return '<button onclick="requestQa('+Number(id)+',this)">Request QA</button>';
-  if(c.concession_id) return 'Concession CON-'+String(Number(c.concession_id)).padStart(6,'0');
-  if(isQa() && c.responder===profile.user_id) return '<button onclick="openQaConcession('+Number(id)+')">Create concession</button>';
-  if(c.responder) return esc(c.responder_name)+' is on the way';
+  if(c.review_stage==='DISPOSED') return 'Disposal completed · '+esc(String(c.review.discarded));
+  if(c.review_stage==='USE') return 'Released under concession · '+esc(String(c.review.quantity))+' · '+esc(c.review.conditions);
+  if(c.review_stage==='DISPOSAL' && c.responder!==profile.user_id) return 'On hold · disposal authorised';
+  if(canReviewCall(c)) return '<button onclick="openQaConcession('+Number(id)+')">'+ (c.review_stage==='DISPOSAL'?'Confirm disposal':c.concession_id?'Continue QA review':'Start QA review') +'</button>';
+  if(c.responder) return 'On hold · '+esc(c.responder_name)+' is reviewing';
   return 'Waiting for QA '+(isQa()?'<button onclick="ackQa('+Number(c.id)+')">I’m on my way</button>':'');
+}
+function canReviewCall(c){
+ return isQa() && (c.responder===profile.user_id || (profile.role==='qa' && c.review?.needs_qa_signoff===true));
 }
 function isQa(){return ['qa','qa_manager'].includes(profile?.role);}
 async function refreshQa(){
-  const r=await sb.from('qa_calls').select('id,concession_id,batch_id,expiry_date,requested_by,responder,responder_name,batches(batch_no,expiry_date,quantity,products(name))').order('id',{ascending:true});
+  const r=await sb.from('qa_calls').select('id,concession_id,review_stage,review_version,review,batch_id,expiry_date,requested_by,responder,responder_name,batches(batch_no,expiry_date,quantity,products(name))').order('id',{ascending:true});
   if(r.error){$('qaStatus').textContent='QA status unavailable. Contact QA directly if needed.';return;}
   qaCalls=new Map(r.data.map(c=>[Number(c.batch_id),c]));
   document.querySelectorAll('[data-qa]').forEach(el=>el.innerHTML=qaLabel(el.dataset.qa,el.dataset.expiry));
-  $('qaQueue').innerHTML=isQa()?r.data.filter(c=>(!c.responder || (c.responder===profile.user_id && !c.concession_id)) && c.batches?.quantity>0 && c.expiry_date===c.batches.expiry_date && expiredBatch(c.batches)).map(c=>
+  $('qaQueue').innerHTML=isQa()?r.data.filter(c=>(!c.responder || (canReviewCall(c) && !['USE','DISPOSED'].includes(c.review_stage))) && c.batches?.quantity>0 && c.expiry_date===c.batches.expiry_date && expiredBatch(c.batches)).map(c=>
     '<p>'+esc(c.batches.products.name)+' · '+esc(c.batches.batch_no)+' '+qaControl({...c.batches,id:c.batch_id})+'</p>').join(''):'';
   showPickerAcknowledgement(r.data);
 
@@ -121,66 +126,75 @@ async function startQa(){
   }catch{$('qaStatus').textContent='Phone alerts unavailable. Check the QA queue here.';}
 }
 
-function openConcessionForm(title, description, fields, submitLabel, save, onSaved){
- const dialog=document.createElement('dialog');
- dialog.style.cssText='width:min(30rem,92vw);max-height:90vh;overflow:auto;box-sizing:border-box;border:0;border-radius:12px;padding:20px';
- const form=document.createElement('form');
- const heading=document.createElement('h2');
- heading.id='concessionFormTitle';
- heading.textContent=title;
- dialog.setAttribute('aria-labelledby',heading.id);
- const summary=document.createElement('p');
- summary.textContent=description;
- form.append(heading,summary);
- for(const field of fields){
-  const label=document.createElement('label');
-  label.style.cssText='display:block;margin:12px 0';
-  label.textContent=field.label;
-  const input=document.createElement(field.multiline?'textarea':'input');
-  input.name=field.name;
-  input.required=true;
-  if(field.multiline){input.rows=4;}
-  else{input.type='number';input.min='1';input.max=String(field.max);input.step='1';input.value='1';}
-  input.style.cssText='display:block;width:100%;box-sizing:border-box;margin-top:4px';
-  label.append(input);form.append(label);
- }
- const feedback=document.createElement('p');
- feedback.setAttribute('role','alert');
- const cancel=document.createElement('button'),submit=document.createElement('button');
- cancel.type='button';cancel.textContent='Cancel';cancel.onclick=()=>dialog.close();
- submit.type='submit';submit.textContent=submitLabel;
- form.append(feedback,cancel,submit);dialog.append(form);document.body.append(dialog);
- dialog.addEventListener('close',()=>dialog.remove(),{once:true});
- dialog.addEventListener('cancel',event=>{if(submit.disabled)event.preventDefault();});
- form.onsubmit=async event=>{
-  event.preventDefault();
-  if(submit.disabled)return;
-  const values=Object.fromEntries(new FormData(form));
-  for(const field of fields){
-   if(!String(values[field.name]).trim()){feedback.textContent='Enter '+field.label.toLowerCase()+'.';form.elements[field.name].focus();return;}
-  }
-  submit.disabled=cancel.disabled=true;
-  let result;
-  try{
-   result=await save(values);
-   if(result.error)throw result.error;
-  }catch(error){
-   feedback.textContent=error.message||'Could not save the form.';
-   submit.disabled=cancel.disabled=false;return;
-  }
-  dialog.close();
-  await onSaved(result.data);
- };
- dialog.showModal();
+function reviewActions(review,role){
+ const actions=[['HOLD','Keep on hold']];
+ if(role!=='qa' || review.date_type==='Unknown') return actions;
+ actions.push(['DISPOSAL','Authorise disposal']);
+ if(review.date_type==='Best before' && review.eligible==='yes' &&
+    (review.customer_approval==='Not required' || (review.customer_approval==='Approved' && review.approval_ref.trim())) &&
+    review.conditions.trim() && review.evidence.trim()) actions.push(['USE','Approve concession']);
+ return actions;
 }
 function openQaConcession(batchId){
  const call=qaCalls.get(Number(batchId));
- if(!isQa() || !call || call.responder!==profile.user_id || call.concession_id) return;
- const batch=call.batches;
- openConcessionForm('Concession request',batch.products.name+' · Batch '+batch.batch_no+' · Expiry '+batch.expiry_date,[
-  {name:'quantity',label:'Quantity for QA review',max:batch.quantity},
-  {name:'reason',label:'Reason for concession',multiline:true}
- ],'Create concession',values=>sb.rpc('create_expiry_concession',{
-  p_call:call.id,p_quantity:Number(values.quantity),p_reason:values.reason.trim()
- }),async id=>{ $('qaStatus').textContent='Concession CON-'+String(id).padStart(6,'0')+' created for QA review.';await refreshQa(); });
+ if(!call || !canReviewCall(call) || ['USE','DISPOSED'].includes(call.review_stage))return;
+ const batch=call.batches, previous=call.review||{}, disposal=call.review_stage==='DISPOSAL';
+ const dialog=document.createElement('dialog'), form=document.createElement('form');
+ dialog.style.cssText='width:min(32rem,92vw);max-height:90vh;overflow:auto;box-sizing:border-box';
+ dialog.setAttribute('aria-label','Batch QA review');
+ const heading=document.createElement('h2'), summary=document.createElement('p');
+ heading.textContent=disposal?'Confirm disposal':'Batch QA review';
+ summary.textContent=[batch.products.name,'Batch '+batch.batch_no,'Label date '+batch.expiry_date,'On hold'].join(' · ');
+ form.append(heading,summary);
+ function field(name,labelText,options){
+  const label=document.createElement('label');
+  label.textContent=labelText;
+  const number=['quantity','discarded'].includes(name);
+  const input=document.createElement(options?'select':number?'input':'textarea');
+  input.name=name;
+  if(options)for(const option of options)input.add(new Option(option,option));
+  if(number){input.type='number';input.min='1';input.max=String(batch.quantity);input.step='1';}
+  input.value=previous[name]??(options?options[0]:name==='quantity'?batch.quantity:'');
+  input.required=number || name==='reason';
+  input.style.cssText='display:block;width:100%;box-sizing:border-box;margin:4px 0 12px';
+  label.append(input);form.append(label);
+ }
+ if(disposal){
+  field('discarded','Quantity actually discarded (authorised '+previous.quantity+')');
+ }else{
+  field('date_type','Date type printed on the pack',['Unknown','Use by','Best before']);
+  field('quantity','Quantity affected');field('reason','Issue found');
+  field('evidence','Evidence checked');field('eligible','Eligible for concession under the site procedure?',['Unconfirmed','yes']);
+  field('customer_approval','Customer or brand-owner approval',['Not assessed','Not required','Awaiting approval','Approved']);
+  field('approval_ref','Approval reference');field('conditions','Reason for acceptance and conditions of use');
+ }
+ const controls=document.createElement('div'),feedback=document.createElement('p'),cancel=document.createElement('button');
+ feedback.setAttribute('role','alert');cancel.type='button';cancel.textContent='Cancel';cancel.onclick=()=>dialog.close();
+ form.append(feedback,controls,cancel);dialog.append(form);document.body.append(dialog);
+ dialog.onclose=()=>dialog.remove();
+ let busy=false;
+ dialog.oncancel=e=>{if(busy)e.preventDefault();};
+ function draw(){
+  const values=Object.fromEntries(new FormData(form));
+  controls.replaceChildren();
+  for(const [action,label] of disposal?[['DISPOSED','Record completed disposal']]:reviewActions(values,profile.role)){
+   const button=document.createElement('button');button.type='submit';button.value=action;button.textContent=label;
+   controls.append(button);
+  }
+ }
+ form.oninput=draw;
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  if(busy||!event.submitter)return;
+  const action=event.submitter.value, review=Object.fromEntries(new FormData(form));
+  if(action!=='HOLD' && !confirm(event.submitter.textContent+' for batch '+batch.batch_no+'?'))return;
+  busy=true;cancel.disabled=true;
+  try{
+   const {error}=await sb.rpc('save_expiry_review',{p_call:call.id,p_version:call.review_version,p_review:review,p_action:action});
+   if(error)throw error;
+   dialog.close();await refreshQa();
+  }catch(error){feedback.textContent=error.message||'Could not save QA review';}
+  finally{busy=false;cancel.disabled=false;}
+ };
+ draw();dialog.showModal();
 }
