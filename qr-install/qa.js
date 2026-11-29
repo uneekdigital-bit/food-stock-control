@@ -84,16 +84,23 @@ async function ackQa(id){
 function scannedExpired(batch,name){
   $('content').innerHTML='<div class="card"><b>Expired · Pick blocked</b><p>'+esc(name)+' · '+esc(batch.batch_no)+' · '+esc(batch.expiry_date)+'</p>'+qaControl(batch)+'</div>';
 }
+function showQaDuty(online){
+  const button=$('qaDuty');
+  button.dataset.on=online?'yes':'no';
+  button.textContent=online?'QA online · Go offline':'QA offline · Go online';
+  button.setAttribute('aria-pressed',String(online));
+}
 async function toggleQaDuty(){
+  const button=$('qaDuty');
+  if(button.disabled)return;
+  button.disabled=true;
   try{
     if(!qaWorker)throw Error('Open Food Stock Control from the iPhone Home Screen or in Chrome on Android to enable QA alerts.');
     let sub=activeSubscription;
     if($('qaDuty').dataset.on==='yes' && sub){
       await qaApi({action:'off',subscription:sub.toJSON()});
-      await sub.unsubscribe();
-      activeSubscription=null;
-      $('qaDuty').dataset.on='no';
-      $('qaDuty').textContent='Enable QA alerts';
+      showQaDuty(false);
+      if(await sub.unsubscribe())activeSubscription=null;
       return;
     }
     if(!sub){
@@ -104,26 +111,28 @@ async function toggleQaDuty(){
     }
     activeSubscription=sub;
     await qaApi({action:'on',subscription:sub.toJSON()});
-    $('qaDuty').dataset.on='yes';
-    $('qaDuty').textContent='Go off duty';
+    showQaDuty(true);
   }catch(e){$('qaStatus').textContent=e.message;}
+  finally{button.disabled=false;}
 }
 async function startQa(){
   await refreshQa();
   if(!window.qaTimer) window.qaTimer=setInterval(()=>{if(!document.hidden)refreshQa()},10000);
+  const button=$('qaDuty');
+  button.hidden=!isQa();
   if(!isQa())return;
-  $('qaDuty').hidden=false;
+  button.disabled=true;
+  button.textContent='Checking QA duty…';
   try{
     await navigator.serviceWorker.register('/qa-worker.js');
     const {key}=await qaApi({action:'key'});
     $('qaDuty').dataset.key=key||'';
     qaWorker=await navigator.serviceWorker.ready;
     activeSubscription=await qaWorker.pushManager.getSubscription();
-    if(activeSubscription){
-      $('qaDuty').dataset.on='yes';
-      $('qaDuty').textContent='Go off duty';
-    }
-  }catch{$('qaStatus').textContent='Phone alerts unavailable. Check the QA queue here.';}
+    const online=activeSubscription && (await qaApi({action:'duty',subscription:{endpoint:activeSubscription.endpoint}})).online;
+    showQaDuty(!!online);
+    button.disabled=false;
+  }catch{button.textContent='QA duty unavailable';$('qaStatus').textContent='Phone alerts unavailable. Check the QA queue here.';}
 }
 
 function reviewActions(review,role){
